@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
+import 'package:intl/intl.dart' hide TextDirection;
 
 import '../models/baby_cry_data.dart';
 import '../services/app_state.dart';
+import '../services/cry_stats.dart';
 import '../services/cry_translator.dart';
 import '../theme.dart';
 
@@ -36,6 +37,8 @@ class HistoryScreen extends StatelessWidget {
                   padding: const EdgeInsets.all(20),
                   children: [
                     _TodaySummary(history: history),
+                    const SizedBox(height: 16),
+                    _PatternChart(history: history, now: appState.clock()),
                     const SizedBox(height: 20),
                     const Text(
                       '최근 이벤트',
@@ -46,7 +49,7 @@ class HistoryScreen extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 10),
-                    ...history.map((e) => _HistoryTile(data: e)),
+                    ...history.map((e) => _HistoryTile(data: e, appState: appState)),
                   ],
                 ),
         );
@@ -193,7 +196,43 @@ class _TodaySummary extends StatelessWidget {
 
 class _HistoryTile extends StatelessWidget {
   final BabyCryData data;
-  const _HistoryTile({required this.data});
+  final AppState appState;
+  const _HistoryTile({required this.data, required this.appState});
+
+  Future<void> _pickCause(BuildContext context) async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 18, 20, 6),
+              child: Text('달래 보니 실제 원인은?',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+            ),
+            for (final r in CryTranslator.all.where((r) => r.isCry))
+              ListTile(
+                leading: Text(r.emoji, style: const TextStyle(fontSize: 22)),
+                title: Text(r.categoryKo),
+                trailing: data.confirmedSound == r.sound
+                    ? const Icon(Icons.check, color: AppColors.primary)
+                    : null,
+                onTap: () => Navigator.pop(context, r.sound),
+              ),
+            if (data.confirmedSound != null)
+              ListTile(
+                leading: const Icon(Icons.close),
+                title: const Text('표시 지우기'),
+                onTap: () => Navigator.pop(context, ''),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null) return;
+    await appState.confirmCause(data, picked.isEmpty ? null : picked);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -235,6 +274,22 @@ class _HistoryTile extends StatelessWidget {
                   style: const TextStyle(
                       fontSize: 12, color: AppColors.textGrey),
                 ),
+                const SizedBox(height: 4),
+                InkWell(
+                  onTap: () => _pickCause(context),
+                  child: Text(
+                    data.confirmedSound == null
+                        ? '실제 원인 표시하기 ›'
+                        : '실제 원인: ${CryTranslator.translate(data.confirmedSound!).categoryKo} ✓',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: data.confirmedSound == null
+                          ? AppColors.primary
+                          : AppColors.live,
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
@@ -260,4 +315,136 @@ class _HistoryTile extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 울음 패턴 그래프: 최근 24시간(시간대별)과 최근 7일(날짜별) 횟수.
+/// 외부 차트 패키지 없이 CustomPainter로 그린다.
+class _PatternChart extends StatefulWidget {
+  final List<BabyCryData> history;
+  final DateTime now;
+  const _PatternChart({required this.history, required this.now});
+
+  @override
+  State<_PatternChart> createState() => _PatternChartState();
+}
+
+class _PatternChartState extends State<_PatternChart> {
+  bool _week = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final counts = _week
+        ? CryStats.byDay(widget.history, widget.now)
+        : CryStats.byHour(widget.history, widget.now);
+    final labels = _week
+        ? [
+            for (var i = 6; i >= 0; i--)
+              DateFormat('E', 'ko_KR')
+                  .format(widget.now.subtract(Duration(days: i)))
+          ]
+        : const ['0시', '', '', '6시', '', '', '12시', '', '', '18시', '', ''];
+    final total = counts.fold<int>(0, (a, b) => a + b);
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: cardDecoration(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.bar_chart, color: AppColors.primary, size: 18),
+              const SizedBox(width: 6),
+              const Text('울음 패턴',
+                  style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.textDark)),
+              const Spacer(),
+              SegmentedButton<bool>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                segments: const [
+                  ButtonSegment(value: false, label: Text('24시간')),
+                  ButtonSegment(value: true, label: Text('7일')),
+                ],
+                selected: {_week},
+                onSelectionChanged: (v) => setState(() => _week = v.first),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            height: 120,
+            child: CustomPaint(
+              size: Size.infinite,
+              painter: _BarPainter(
+                counts,
+                barsPerLabel: _week ? 1 : 2,
+                labels: labels,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            total == 0
+                ? (_week ? '최근 7일 동안 기록이 없어요.' : '최근 24시간 동안 기록이 없어요.')
+                : _week
+                    ? '최근 7일 동안 $total회'
+                    : '울음이 가장 많았던 시간: ${CryStats.peakHour(counts)}시대',
+            style: const TextStyle(fontSize: 12, color: AppColors.textGrey),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BarPainter extends CustomPainter {
+  final List<int> counts;
+  final List<String> labels;
+  final int barsPerLabel; // 24시간 그래프는 라벨 1개가 막대 2개
+  _BarPainter(this.counts, {required this.labels, required this.barsPerLabel});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const labelH = 16.0;
+    final chartH = size.height - labelH;
+    final maxV = counts.fold<int>(1, (a, b) => b > a ? b : a);
+    final slot = size.width / counts.length;
+    final barW = slot * 0.62;
+    final base = Paint()..color = AppColors.border;
+    final bar = Paint()..color = AppColors.primary;
+    canvas.drawLine(Offset(0, chartH), Offset(size.width, chartH), base);
+    for (var i = 0; i < counts.length; i++) {
+      final h = counts[i] == 0 ? 0.0 : (chartH - 4) * counts[i] / maxV;
+      final x = i * slot + (slot - barW) / 2;
+      canvas.drawRRect(
+        RRect.fromRectAndCorners(
+          Rect.fromLTWH(x, chartH - h, barW, h),
+          topLeft: const Radius.circular(3),
+          topRight: const Radius.circular(3),
+        ),
+        bar,
+      );
+    }
+    for (var j = 0; j < labels.length; j++) {
+      if (labels[j].isEmpty) continue;
+      final tp = TextPainter(
+        text: TextSpan(
+            text: labels[j],
+            style: const TextStyle(fontSize: 10, color: AppColors.textGrey)),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final x = j * barsPerLabel * slot +
+          (barsPerLabel == 1 ? (slot - tp.width) / 2 : 0);
+      tp.paint(canvas, Offset(x.clamp(0, size.width - tp.width), chartH + 3));
+    }
+  }
+
+  @override
+  bool shouldRepaint(_BarPainter old) =>
+      old.counts.toString() != counts.toString() || old.labels != labels;
 }

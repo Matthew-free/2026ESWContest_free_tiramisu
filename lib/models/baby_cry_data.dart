@@ -17,13 +17,27 @@ class BabyCryData {
   final double confidenceScore;
   final int decibelLevel;
 
+  /// 부모가 달래 본 뒤 앱에서 표시한 "실제 원인" 태그 (없으면 null).
+  /// 이렇게 모인 기록이 가정 울음 데이터가 되어 모델 재학습에 쓰인다.
+  final String? confirmedSound;
+
   const BabyCryData({
     required this.deviceId,
     required this.timestamp,
     required this.detectedSound,
     required this.confidenceScore,
     required this.decibelLevel,
+    this.confirmedSound,
   });
+
+  BabyCryData withConfirmed(String? sound) => BabyCryData(
+        deviceId: deviceId,
+        timestamp: timestamp,
+        detectedSound: detectedSound,
+        confidenceScore: confidenceScore,
+        decibelLevel: decibelLevel,
+        confirmedSound: sound,
+      );
 
   factory BabyCryData.fromJson(Map<String, dynamic> json) {
     return BabyCryData(
@@ -36,6 +50,7 @@ class BabyCryData {
       // num으로 받아 정수/실수 혼입으로 인한 연동 버그를 방지한다.
       confidenceScore: (json['confidence_score'] as num? ?? 0.0).toDouble(),
       decibelLevel: (json['decibel_level'] as num? ?? 0).toInt(),
+      confirmedSound: json['confirmed_sound'] as String?,
     );
   }
 
@@ -46,6 +61,7 @@ class BabyCryData {
       'detected_sound': detectedSound,
       'confidence_score': confidenceScore,
       'decibel_level': decibelLevel,
+      if (confirmedSound != null) 'confirmed_sound': confirmedSound,
     };
   }
 }

@@ -1,5 +1,13 @@
 /*
- * 아기 언어 번역기 - XIAO ESP32S3 Sense 예제 펌웨어 (팀 티라미수)
+ * 아기 언어 번역기 - XIAO ESP32S3 Sense 펌웨어 v2.1 (팀 티라미수)
+ *
+ * v2 변경점: 기기 안에서 도는 신경망(cry_model.h)이 "아기 울음인지"를 먼저 판별한다.
+ *   - 울음으로 판별된 경우에만 던스턴 5분류(규칙)를 표시·전송한다.
+ * v2.1 변경점: 말소리·생활 소음(대화·게임)을 학습에 추가.
+ *   - 교차검증: 울음 감지 96.6%, 울음 아닌 소리 착각 3.8%, 말소리 착각 0.8%
+ *   - 따로 떼어 둔 생활 소음 녹음: 착각 6.2% → 2.5%
+ *     (v1 규칙만 쓸 때는 울음 아닌 소리의 85.5%를 울음으로 착각)
+ *   - 와이파이 정보는 secrets.h 로 분리 (GitHub 에 올리지 않음)
  *
  * 역할: 내장 PDM 마이크로 소리를 수집하고, 울음 분류 결과를
  *       MQTT 브로커에 발행(publish)하여 앱이 원격으로 확인할 수 있게 한다.
@@ -43,10 +51,19 @@
 #include <Wire.h>
 #include <U8g2lib.h>   // OLED 표시 (한글 폰트 렌더링 지원)
 #include <time.h>
+#include "cry_model.h"   // 아기 울음 판별 신경망 (기기 안에서 실행)
 
 // ===== 사용자 설정 =====
-const char* WIFI_SSID     = "WMS";
-const char* WIFI_PASSWORD = "WMS1348B2F";
+// 와이파이 이름·비밀번호는 secrets.h 에 따로 적는다 (secrets.h.example 을 복사).
+// secrets.h 는 .gitignore 에 들어 있어 GitHub 에 올라가지 않는다.
+#if __has_include("secrets.h")
+#include "secrets.h"
+#else
+#define SECRET_WIFI_SSID     "YOUR_WIFI_SSID"
+#define SECRET_WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+#endif
+const char* WIFI_SSID     = SECRET_WIFI_SSID;
+const char* WIFI_PASSWORD = SECRET_WIFI_PASSWORD;
 const char* MQTT_HOST     = "broker.hivemq.com";   // 앱 설정과 동일해야 함
 const int   MQTT_PORT     = 1883;
 const char* DEVICE_ID     = "BABY_MONITOR_01";     // 앱 설정과 동일해야 함
@@ -86,7 +103,7 @@ const unsigned long RESULT_HOLD_MS = 10000;      // 결과 표시 유지 시간(
 
 // 화면에 표시할 마지막 울음 정보
 char  lastSound[8] = "";   // 로마자 태그 (예: "Neh")
-float lastConf     = 0.0;  // 신뢰도
+float lastConf     = 0.0;  // 울음 확률(신경망)
 int   lastLiveDb   = 0;    // 실시간 dB (헤더용)
 
 // FFT 주파수 분석 버퍼
@@ -164,6 +181,7 @@ void loop() {
   size_t bytesRead = i2s.readBytes((char*)sampleBuffer, sizeof(sampleBuffer));
   int samples = bytesRead / sizeof(int16_t);
   if (samples == 0) return;
+  if (samples == CM_N) cm_push_frame(sampleBuffer);   // 신경망용 특징(멜 밴드) 누적
 
   // 2) 음량(dB 근사) 계산
   int decibel = estimateDecibel(sampleBuffer, samples);
@@ -205,6 +223,21 @@ void loop() {
 
   // 4) 울음으로 판단되면 앱으로 전송 (연속 전송 방지: 5초 간격)
   static unsigned long lastPublish = 0;
+  // 3-1) 신경망으로 "정말 아기 울음인가" 확인 (최근 2초)
+  if (sound != nullptr) {
+    unsigned long t0 = micros();
+    float cryProb = cm_cry_prob();
+    unsigned long dt = micros() - t0;
+    Serial.printf("[신경망] 울음 확률 %.0f%% (추론 %lu us)\n", cryProb * 100, dt);
+    if (cryProb < 0.5f) {
+      Serial.println("[판정] 아기 울음 아님 → 무시");
+      cryState = STATE_QUIET;
+      sound = nullptr;
+    } else {
+      confidence = cryProb;
+    }
+  }
+
   if (sound != nullptr && millis() - lastPublish > 5000) {
     publishCryEvent(sound, confidence, episodeMaxDb);
     lastPublish = millis();
@@ -367,6 +400,7 @@ void publishCryEvent(const char* sound, float confidence, int decibel) {
   doc["detected_sound"] = sound;
   doc["confidence_score"] = confidence;
   doc["decibel_level"] = decibel;
+  doc["model"] = "nn_v2.1";
 
   char payload[256];
   serializeJson(doc, payload, sizeof(payload));
@@ -385,7 +419,7 @@ const char* soundMeaningKo(const char* tag) {
   if (strcmp(tag, "Owh") == 0)  return "졸림";
   if (strcmp(tag, "Eair") == 0) return "배 아픔";
   if (strcmp(tag, "Eh") == 0)   return "트림";
-  if (strcmp(tag, "Heh") == 0)  return "통증";
+  if (strcmp(tag, "Heh") == 0)  return "불편함";
   return "-";
 }
 
@@ -440,7 +474,7 @@ void updateDisplay() {
     oled.setFont(OLED_KO_FONT);
     drawCenteredUTF8(soundMeaningKo(lastSound), 50);
     oled.setFont(u8g2_font_6x10_tf);
-    snprintf(buf, sizeof(buf), "%s  %d%%", lastSound, (int)(lastConf * 100));
+    snprintf(buf, sizeof(buf), "%s  cry %d%%", lastSound, (int)(lastConf * 100));
     drawCenteredStr(buf, 62);
   } else {
     // 조용함

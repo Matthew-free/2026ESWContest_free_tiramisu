@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../services/app_settings.dart';
 import '../services/app_state.dart';
@@ -17,6 +18,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late ConnectionMode _mode;
   late bool _vibration;
   late bool _flash;
+  late bool _voice;
   late double _threshold;
   late final TextEditingController _mqttHostCtrl;
   late final TextEditingController _mqttPortCtrl;
@@ -30,6 +32,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _mode = s.mode;
     _vibration = s.vibrationEnabled;
     _flash = s.flashEnabled;
+    _voice = s.voiceEnabled;
     _threshold = s.confidenceThreshold;
     _mqttHostCtrl = TextEditingController(text: s.mqttHost);
     _mqttPortCtrl = TextEditingController(text: s.mqttPort.toString());
@@ -57,6 +60,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       wsUrl: _wsUrlCtrl.text.trim(),
       vibrationEnabled: _vibration,
       flashEnabled: _flash,
+      voiceEnabled: _voice,
       confidenceThreshold: _threshold,
     );
     await widget.appState.applySettings(next);
@@ -148,7 +152,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             const SizedBox(height: 20),
           ],
-          _sectionTitle('알림 (청각장애 부모 접근성)'),
+          _sectionTitle('알림 (청각·시각장애 부모 접근성)'),
           Container(
             decoration: cardDecoration(),
             child: Column(
@@ -173,6 +177,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   subtitle: const Text('울음 감지 시 화면이 상태 색상으로 깜빡입니다.',
                       style: TextStyle(fontSize: 12)),
                   onChanged: (v) => setState(() => _flash = v),
+                ),
+                const Divider(height: 1, indent: 16, endIndent: 16),
+                SwitchListTile(
+                  value: _voice,
+                  activeThumbColor: AppColors.primary,
+                  title: const Text('음성 안내',
+                      style: TextStyle(
+                          fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text(
+                      '울음 감지 시 무엇부터 확인할지 소리로 읽어 줍니다.',
+                      style: TextStyle(fontSize: 12)),
+                  onChanged: (v) => setState(() => _voice = v),
                 ),
               ],
             ),
@@ -206,6 +222,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
           ),
+          const SizedBox(height: 20),
+          _sectionTitle('우리 아기 울음 데이터'),
+          _LabelDataCard(appState: widget.appState),
           const SizedBox(height: 24),
           FilledButton.icon(
             style: FilledButton.styleFrom(
@@ -224,7 +243,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 16),
           const Center(
             child: Text(
-              '아기 언어 번역기 v1.0 · 팀 티라미수\n본 제품은 의료기기가 아닌 육아 보조기기입니다.\n평소와 다른 지속적인 울음·발열·호흡곤란 시 의료기관 진료를 받아 주세요.',
+              '아기 언어 번역기 v1.1 · 팀 티라미수\n본 제품은 의료기기가 아닌 육아 보조기기입니다.\n평소와 다른 지속적인 울음·발열·호흡곤란 시 의료기관 진료를 받아 주세요.',
               textAlign: TextAlign.center,
               style: TextStyle(
                   fontSize: 11.5, color: AppColors.textGrey, height: 1.6),
@@ -290,6 +309,58 @@ class _SettingsScreenState extends State<SettingsScreen> {
           borderSide: const BorderSide(color: AppColors.primary),
         ),
       ),
+    );
+  }
+}
+
+/// 부모가 "실제 원인"을 표시한 울음 기록 수와 내보내기.
+/// 내보낸 JSON은 ml/ 폴더의 재학습 스크립트에 넣어 5종 분류를 다시 학습하는 데 쓴다.
+class _LabelDataCard extends StatelessWidget {
+  final AppState appState;
+  const _LabelDataCard({required this.appState});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: appState,
+      builder: (context, _) {
+        final n = appState.labeledCount;
+        return Container(
+          padding: const EdgeInsets.all(16),
+          decoration: cardDecoration(),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('실제 원인을 표시한 울음: $n개',
+                  style: const TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              const Text(
+                '기록 화면에서 달래 본 뒤 "실제 원인"을 눌러 두면, '
+                '우리 집 아기에 맞게 분류를 다시 학습할 데이터가 됩니다.',
+                style: TextStyle(fontSize: 12, color: AppColors.textGrey),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: n == 0
+                    ? null
+                    : () async {
+                        await Clipboard.setData(
+                            ClipboardData(text: appState.exportLabeledJson()));
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                                content: Text('JSON을 클립보드에 복사했어요.')),
+                          );
+                        }
+                      },
+                icon: const Icon(Icons.copy, size: 18),
+                label: const Text('JSON으로 복사'),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

@@ -47,3 +47,5 @@ app.*.map.json
 # AI tool local files
 .claude/
 .letta/
+# 와이파이 비밀번호 (firmware/baby_cry_firmware/secrets.h.example 참고)
+secrets.h

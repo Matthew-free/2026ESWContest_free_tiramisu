@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../models/care_log.dart';
 import '../services/app_state.dart';
 import '../services/connection_service.dart';
 import '../services/cry_translator.dart';
@@ -190,6 +191,8 @@ class _HomeScreenState extends State<HomeScreen>
                   _TranslationCard(state: state, result: result),
                   const SizedBox(height: 16),
                   _MetricsRow(state: state),
+                  const SizedBox(height: 16),
+                  _CareCard(state: state),
                   if (state.isDemo) ...[
                     const SizedBox(height: 24),
                     _SandboxPanel(state: state),
@@ -686,6 +689,128 @@ class _SandboxPanel extends StatelessWidget {
           },
         ),
       ],
+    );
+  }
+}
+
+/// 돌봄 한 번 누르기 + "먼저 확인할 순서" 추천.
+/// 울음 소리만으로는 원인을 맞히기 어려워(공개 데이터 5종 16%),
+/// 마지막 수유·기저귀·재우기 시각을 함께 써서 확인 순서를 정한다.
+class _CareCard extends StatelessWidget {
+  final AppState state;
+  const _CareCard({required this.state});
+
+  String _ago(DateTime? t) {
+    if (t == null) return '기록 없음';
+    final d = state.clock().difference(t);
+    if (d.inMinutes < 1) return '방금';
+    if (d.inHours < 1) return '${d.inMinutes}분 전';
+    final m = d.inMinutes % 60;
+    return m == 0 ? '${d.inHours}시간 전' : '${d.inHours}시간 $m분 전';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final top = state.suggestions.take(3).toList();
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: cardDecoration(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.checklist, color: AppColors.primary, size: 18),
+              SizedBox(width: 6),
+              Text('먼저 확인할 순서',
+                  style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.textDark)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          for (var i = 0; i < top.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('${i + 1}. ${CryTranslator.translate(top[i].sound).emoji} ',
+                      style: const TextStyle(fontSize: 14)),
+                  Expanded(
+                    child: Text.rich(
+                      TextSpan(children: [
+                        TextSpan(
+                          text: CryTranslator.translate(top[i].sound).categoryKo,
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.textDark),
+                        ),
+                        TextSpan(
+                          text: '  ${top[i].reason}',
+                          style: const TextStyle(color: AppColors.textGrey),
+                        ),
+                      ]),
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 4),
+          const Text('참고용 순서예요. 평소와 다르게 오래 울면 진료를 받아 주세요.',
+              style: TextStyle(fontSize: 11, color: AppColors.textGrey)),
+          const Divider(height: 24),
+          const Text('방금 한 돌봄 기록하기',
+              style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textDark)),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              for (final t in CareType.values)
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 3),
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                      ),
+                      onPressed: () async {
+                        await state.logCare(t);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                            content: Text('${t.labelKo} 기록했어요.'),
+                            action: SnackBarAction(
+                              label: '되돌리기',
+                              onPressed: state.undoLastCare,
+                            ),
+                          ));
+                        }
+                      },
+                      child: Column(
+                        children: [
+                          Text(t.emoji, style: const TextStyle(fontSize: 18)),
+                          const SizedBox(height: 2),
+                          Text(t.labelKo,
+                              style: const TextStyle(
+                                  fontSize: 12, color: AppColors.textDark)),
+                          Text(_ago(state.lastCare(t)),
+                              style: const TextStyle(
+                                  fontSize: 10, color: AppColors.textGrey)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

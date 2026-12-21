@@ -15,6 +15,7 @@ class AppSettings {
   String wsUrl;
   bool vibrationEnabled;
   bool flashEnabled;
+  bool voiceEnabled; // 울음 감지 시 음성 안내
   double confidenceThreshold;
 
   AppSettings({
@@ -25,6 +26,7 @@ class AppSettings {
     this.wsUrl = 'ws://192.168.0.10:81',
     this.vibrationEnabled = true,
     this.flashEnabled = true,
+    this.voiceEnabled = true,
     this.confidenceThreshold = 0.6,
   });
 
@@ -41,6 +43,7 @@ class AppSettings {
       wsUrl: prefs.getString('wsUrl') ?? 'ws://192.168.0.10:81',
       vibrationEnabled: prefs.getBool('vibrationEnabled') ?? true,
       flashEnabled: prefs.getBool('flashEnabled') ?? true,
+      voiceEnabled: prefs.getBool('voiceEnabled') ?? true,
       confidenceThreshold: prefs.getDouble('confidenceThreshold') ?? 0.6,
     );
   }
@@ -54,6 +57,7 @@ class AppSettings {
     await prefs.setString('wsUrl', wsUrl);
     await prefs.setBool('vibrationEnabled', vibrationEnabled);
     await prefs.setBool('flashEnabled', flashEnabled);
+    await prefs.setBool('voiceEnabled', voiceEnabled);
     await prefs.setDouble('confidenceThreshold', confidenceThreshold);
   }
 }

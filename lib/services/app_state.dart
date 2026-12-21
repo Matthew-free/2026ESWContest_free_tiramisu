@@ -6,14 +6,19 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vibration/vibration.dart';
 
 import '../models/baby_cry_data.dart';
+import '../models/care_log.dart';
 import 'app_settings.dart';
+import 'care_advisor.dart';
 import 'connection_service.dart';
 import 'cry_translator.dart';
+import 'speech_service.dart';
 
 /// 앱 전역 상태: 설정, 하드웨어 연결, 최신 울음 데이터, 기록, 접근성 알림.
 class AppState extends ChangeNotifier {
   static const _historyKey = 'cry_history';
+  static const _careKey = 'care_log';
   static const _maxHistory = 200;
+  static const _maxCare = 300;
 
   AppSettings settings;
   ConnectionService _service;
@@ -22,6 +27,12 @@ class AppState extends ChangeNotifier {
 
   BabyCryData? current;
   final List<BabyCryData> history = [];
+
+  /// 부모가 남긴 돌봄 기록 (최신이 앞).
+  final List<CareEvent> careLog = [];
+
+  /// 테스트에서 시각을 고정하기 위한 시계.
+  DateTime Function() clock = DateTime.now;
 
   /// 화면 플래시 알림용: 새 울음 이벤트마다 증가한다.
   int alertTick = 0;
@@ -32,6 +43,7 @@ class AppState extends ChangeNotifier {
     final settings = await AppSettings.load();
     final state = AppState._(settings);
     await state._loadHistory();
+    await state._loadCare();
     state._bind();
     unawaited(state._service.connect());
     return state;
@@ -41,6 +53,13 @@ class AppState extends ChangeNotifier {
   bool get isDemo => settings.mode == ConnectionMode.demo;
   DemoConnectionService? get demoService =>
       _service is DemoConnectionService ? _service as DemoConnectionService : null;
+
+  /// 지금 울음에 대해 먼저 확인할 순서 (상황 정보 + 기기 판단).
+  List<CauseSuggestion> get suggestions => CareAdvisor.suggest(
+        now: clock(),
+        log: careLog,
+        deviceSound: current?.detectedSound,
+      );
 
   TranslationResult get currentTranslation =>
       CryTranslator.translate(current?.detectedSound ?? 'Unknown');
@@ -63,6 +82,12 @@ class AppState extends ChangeNotifier {
       }
       unawaited(_saveHistory());
       unawaited(_notifyAccessibility());
+      if (settings.voiceEnabled) {
+        unawaited(SpeechService.speak(SpeechService.cryAnnouncement(
+          data.detectedSound,
+          firstCheck: suggestions.first.sound,
+        )));
+      }
       alertTick++;
     }
     notifyListeners();
@@ -105,6 +130,72 @@ class AppState extends ChangeNotifier {
     history.clear();
     await _saveHistory();
     notifyListeners();
+  }
+
+  // ---- 돌봄 기록 ----
+
+  Future<void> logCare(CareType type) async {
+    careLog.insert(0, CareEvent(type, clock()));
+    if (careLog.length > _maxCare) {
+      careLog.removeRange(_maxCare, careLog.length);
+    }
+    await _saveCare();
+    notifyListeners();
+  }
+
+  Future<void> undoLastCare() async {
+    if (careLog.isEmpty) return;
+    careLog.removeAt(0);
+    await _saveCare();
+    notifyListeners();
+  }
+
+  DateTime? lastCare(CareType type) {
+    for (final e in careLog) {
+      if (e.type == type) return e.time;
+    }
+    return null;
+  }
+
+  // ---- 실제 원인 표시 (가정 울음 데이터) ----
+
+  Future<void> confirmCause(BabyCryData event, String? sound) async {
+    final i = history.indexWhere((e) =>
+        e.timestamp == event.timestamp && e.deviceId == event.deviceId);
+    if (i < 0) return;
+    history[i] = history[i].withConfirmed(sound);
+    await _saveHistory();
+    notifyListeners();
+  }
+
+  int get labeledCount => history.where((e) => e.confirmedSound != null).length;
+
+  /// 실제 원인이 표시된 울음만 JSON 배열로 (재학습용).
+  String exportLabeledJson() => const JsonEncoder.withIndent('  ').convert([
+        for (final e in history)
+          if (e.confirmedSound != null) e.toJson(),
+      ]);
+
+  Future<void> _loadCare() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getStringList(_careKey) ?? [];
+    careLog
+      ..clear()
+      ..addAll(raw.map((e) {
+        try {
+          return CareEvent.fromJson(jsonDecode(e) as Map<String, dynamic>);
+        } catch (_) {
+          return null;
+        }
+      }).whereType<CareEvent>());
+  }
+
+  Future<void> _saveCare() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+      _careKey,
+      careLog.map((e) => jsonEncode(e.toJson())).toList(),
+    );
   }
 
   Future<void> _loadHistory() async {

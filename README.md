@@ -13,13 +13,16 @@ XIAO ESP32S3 Sense 기반 아기 울음 감지 기기와 연동되는 **Android 
 | Wi-Fi 직접 연결 | 같은 네트워크에서 기기 WebSocket 서버(포트 81)에 직접 연결 |
 | 접근성 알림 | 청각장애 부모를 위한 **진동 + 화면 색상 플래시** 알림 |
 | 울음 기록 | 오늘의 카테고리별 통계 + 시간순 이벤트 목록 (로컬 저장, 최대 200건) |
+| 울음 패턴 그래프 | 최근 24시간(시간대별)·7일(날짜별) 울음 횟수 막대그래프 |
+| 먼저 확인할 순서 | 수유·기저귀·재우기·트림 기록 + 기기 판단으로 확인 순서 추천 |
+| 음성 안내 | 울음 감지 시 휴대폰 기본 음성으로 "무엇부터 확인할지" 읽어 줌 (시각장애 양육자) |
+| 실제 원인 표시 | 달래 본 뒤 실제 원인을 눌러 두면 우리 집 아기 학습 데이터가 됨 (JSON 내보내기) |
 | 데모 모드 | 기기 없이 샌드박스 버튼으로 전체 기능 체험 |
 | 분석 민감도 | 신뢰도 임계값 슬라이더 — 이 값 이상일 때만 알림·기록 |
 
 ## 실행 방법
 
 ```bash
-cd baby_cry_translator
 flutter pub get
 flutter run          # 연결된 기기/시뮬레이터에서 실행
 ```
@@ -37,16 +40,21 @@ lib/
 ├── main.dart                      # 앱 진입점 + 하단 탭 내비게이션
 ├── theme.dart                     # 따뜻한 톤 디자인 토큰
 ├── models/
-│   └── baby_cry_data.dart         # 하드웨어 JSON 패킷 모델
+│   ├── baby_cry_data.dart         # 하드웨어 JSON 패킷 모델 (+ 실제 원인 표시)
+│   └── care_log.dart              # 돌봄 기록 (수유/기저귀/재우기/트림)
 ├── services/
 │   ├── cry_translator.dart        # 던스턴 5대 규칙 번역기
 │   ├── connection_service.dart    # MQTT / WebSocket / 데모 수신 서비스
 │   ├── app_settings.dart          # 설정 (연결 방식, 브로커, 알림)
-│   └── app_state.dart             # 전역 상태 + 기록 저장 + 접근성 알림
+│   ├── app_state.dart             # 전역 상태 + 기록 저장 + 접근성 알림
+│   ├── care_advisor.dart          # 돌봄 기록 기반 확인 순서 추천
+│   └── speech_service.dart        # 음성 안내 (네이티브 TTS, 패키지 없음)
 └── screens/
     ├── home_screen.dart           # 실시간 상태 (펄스 비주얼라이저 + 번역 카드)
-    ├── history_screen.dart        # 울음 기록 + 오늘의 통계
+    ├── history_screen.dart        # 울음 기록 + 오늘의 통계 + 패턴 그래프
     └── settings_screen.dart       # 연결/알림/민감도 설정
+firmware/baby_cry_firmware/       # XIAO ESP32S3 펌웨어 (기기 안 신경망 포함)
+ml/                               # 울음 판별 모델 학습·검증 스크립트
 ```
 
 ## ESP32 연동 규격
@@ -83,10 +91,48 @@ ESP32가 울음을 분류할 때마다 아래 JSON을 전송합니다:
 - ESP32에서 WebSocket 서버 실행 (권장 포트 81)
 - 앱 설정에서 `ws://<기기 IP>:81` 입력
 
-### ESP32 예제 펌웨어
+### ESP32 펌웨어 (v2.1)
 
-[`esp32_firmware_example/`](esp32_firmware_example/) 폴더에 Arduino IDE용
-MQTT 발행 예제 스케치가 있습니다.
+[`firmware/baby_cry_firmware/`](firmware/baby_cry_firmware/) 폴더를 Arduino IDE로 엽니다.
+
+1. `secrets.h.example`을 `secrets.h`로 복사하고 와이파이 이름·비밀번호를 적습니다.
+   (`secrets.h`는 `.gitignore`에 있어 GitHub에 올라가지 않습니다.)
+2. 보드: `XIAO_ESP32S3`, PSRAM: `OPI PSRAM`
+3. 업로드 후 시리얼 모니터에서 `[신경망] 울음 확률 ..% (추론 .. us)`를 확인합니다.
+
+**동작 순서:** 마이크(16kHz) → 512샘플마다 멜 밴드 24개 계산 → 2초(62프레임) 특징 50개 →
+작은 신경망(50→32→1, 약 7KB)이 울음 확률 계산 → 0.5 이상일 때만 던스턴 5분류(규칙)를 OLED·MQTT로 보냅니다.
+
+### 울음 판별 성능 (공개 데이터, 5겹 교차검증)
+
+| | v1 (규칙만) | v2 | v2.1 |
+|---|---|---|---|
+| 울음 감지 | 91% | 97.2% | 96.6% |
+| 울음 아닌 소리 착각 (ESC-50) | 85.5% | 4.4% | 3.8% |
+| 말소리 착각 (FSDD) | – | 32.8%* | 0.8% |
+| 생활 소음 착각 (따로 떼어 둔 녹음) | – | 6.2% | 2.5% |
+
+\* v2는 말소리를 학습하지 않아, 학습에 안 쓴 데이터로 잰 값입니다.
+
+던스턴 5종 분류는 공개 데이터(donateacry, 배고픔 382개 · 나머지 8~27개)로 해 봐도
+우연 수준(16~17%)이라, 앱은 **돌봄 기록으로 확인 순서를 정하고 기기 판단은 작은 가산점만** 줍니다.
+앱에서 모은 "실제 원인" 데이터로 다시 학습하는 것이 다음 단계입니다.
+
+### 모델 다시 학습하기 (`ml/`)
+
+데이터는 저장소에 없으니 `ml/data/` 아래에 받아 둡니다:
+[ESC-50](https://github.com/karolpiczak/ESC-50) → `data/esc50`,
+[donateacry-corpus](https://github.com/gveres/donateacry-corpus) → `data/donateacry`,
+[free-spoken-digit-dataset](https://github.com/Jakobovski/free-spoken-digit-dataset) → `data/fsdd`,
+생활 소음 녹음(16kHz wav) → `data/home_noise/`.
+
+```bash
+cd ml
+python3 build2.py && python3 build3.py   # 특징 만들기
+python3 train3.py data3.npz 32           # 교차검증 + 최종 모델 (model3_H32.npz)
+python3 gen_header.py                    # firmware/.../cry_model_weights.h 생성
+gcc -O2 -o test_host test_host.c -lm     # 기기용 C 코드가 파이썬과 같은 값을 내는지 확인
+```
 
 ## 주의
 
