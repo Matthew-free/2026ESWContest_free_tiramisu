@@ -1,5 +1,5 @@
 /*
- * 아기 언어 번역기 - XIAO ESP32S3 Sense 펌웨어 v2.1 (팀 티라미수)
+ * 아기 언어 번역기 - XIAO ESP32S3 Sense 펌웨어 v3 (팀 티라미수)
  *
  * v2 변경점: 기기 안에서 도는 신경망(cry_model.h)이 "아기 울음인지"를 먼저 판별한다.
  *   - 울음으로 판별된 경우에만 던스턴 5분류(규칙)를 표시·전송한다.
@@ -8,6 +8,8 @@
  *   - 따로 떼어 둔 생활 소음 녹음: 착각 6.2% → 2.5%
  *     (v1 규칙만 쓸 때는 울음 아닌 소리의 85.5%를 울음으로 착각)
  *   - 와이파이 정보는 secrets.h 로 분리 (GitHub 에 올리지 않음)
+ * v3 변경점: 학습 울음 데이터 2배(원본 업로드 671개 추가), 특징 50→84개, 신경망 3개 앙상블, 기준 0.6
+ *   - 교차검증: 울음 감지 97.6%, 울음 아닌 소리 착각 2.8%, 다른 출처 울음 70.7%(v2.1 65.0%), 말소리 착각 0.7%
  *
  * 역할: 내장 PDM 마이크로 소리를 수집하고, 울음 분류 결과를
  *       MQTT 브로커에 발행(publish)하여 앱이 원격으로 확인할 수 있게 한다.
@@ -229,7 +231,7 @@ void loop() {
     float cryProb = cm_cry_prob();
     unsigned long dt = micros() - t0;
     Serial.printf("[신경망] 울음 확률 %.0f%% (추론 %lu us)\n", cryProb * 100, dt);
-    if (cryProb < 0.5f) {
+    if (cryProb < CM_THRESH) {
       Serial.println("[판정] 아기 울음 아님 → 무시");
       cryState = STATE_QUIET;
       sound = nullptr;
@@ -400,7 +402,7 @@ void publishCryEvent(const char* sound, float confidence, int decibel) {
   doc["detected_sound"] = sound;
   doc["confidence_score"] = confidence;
   doc["decibel_level"] = decibel;
-  doc["model"] = "nn_v2.1";
+  doc["model"] = "nn_v3";
 
   char payload[256];
   serializeJson(doc, payload, sizeof(payload));
